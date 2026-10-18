@@ -132,6 +132,52 @@ a.sp-name:hover { text-decoration: underline; }
 .sp-row.submitted { border-color: rgba(52, 211, 153, 0.3); }
 .sp-dates { align-items: center; }
 
+/* ── rolling admission ──
+   Magenta is used nowhere else in the app, so a rolling entry stands out
+   from opens (green), due (red) and in-progress (amber) at a glance. */
+.sp-row.rolling {
+  border: 1px solid rgba(232, 121, 249, 0.55);
+  border-left: 4px solid #e879f9;
+  background: linear-gradient(90deg, rgba(232, 121, 249, 0.10), var(--bg-2) 60%);
+}
+.sp-row.rolling-open { border-color: #e879f9; box-shadow: 0 0 0 1px rgba(232, 121, 249, 0.35), 0 0 18px rgba(232, 121, 249, 0.18); }
+.sp-rolling-banner {
+  display: flex; align-items: center; gap: 8px;
+  margin: -2px 0 8px; padding: 5px 9px; border-radius: 6px;
+  font-family: var(--f-mono); font-size: 10px; font-weight: 700; letter-spacing: 0.08em;
+  color: #f0abfc; background: rgba(232, 121, 249, 0.12); border: 1px solid rgba(232, 121, 249, 0.35);
+}
+.sp-row.rolling-soon .sp-rolling-banner { color: #fff; background: rgba(232, 121, 249, 0.28); }
+.sp-row.rolling-open .sp-rolling-banner { color: #1a0620; background: #e879f9; border-color: #e879f9; }
+.sp-rolling-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
+.sp-row.rolling-open .sp-rolling-dot { animation: sp-pulse 1.4s ease-in-out infinite; }
+@keyframes sp-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.7); } }
+@media (prefers-reduced-motion: reduce) { .sp-row.rolling-open .sp-rolling-dot { animation: none; } }
+
+.sp-rolling-tag {
+  padding: 0 6px; border-radius: 99px; border: 1px solid rgba(232, 121, 249, 0.4);
+  font-family: var(--f-mono); font-size: 9px; color: #e879f9;
+}
+.sp-rolling-count {
+  padding: 3px 9px; border-radius: 99px; white-space: nowrap;
+  font-family: var(--f-mono); font-size: 10px; font-weight: 700;
+  color: #1a0620; background: #e879f9;
+}
+
+.sp-rolling-choice { display: flex; gap: 6px; }
+.sp-rolling-choice button {
+  flex: 1; padding: 8px 10px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--b-2); background: transparent; color: var(--t-3);
+  font-family: var(--f-mono); font-size: 11px;
+}
+.sp-rolling-choice button.on { color: var(--t-1); border-color: var(--t-3); background: var(--bg-3); }
+.sp-rolling-choice button.on.rolling { color: #1a0620; background: #e879f9; border-color: #e879f9; font-weight: 700; }
+
+.sp-cal-chip.open.rolling {
+  color: #f0abfc; background: rgba(232, 121, 249, 0.18); border-color: #e879f9; font-weight: 700;
+}
+.sp-cal-chip.open.rolling.est { background: transparent; }
+
 /* ── site check ── */
 .sp-head { flex-wrap: wrap; }
 .sp-check-btn { padding: 6px 12px; font-size: 11px; white-space: nowrap; }
@@ -174,6 +220,8 @@ a.sp-name:hover { text-decoration: underline; }
   .sp-cal-month { flex: 1 1 0; min-width: 0; white-space: nowrap; }
   .sp-cal-list .sp-cal-chip { min-height: 38px; }
   .sp-add { min-height: 40px; }
+  .sp-rolling-choice button { min-height: 40px; }
+  .sp-rolling-banner { font-size: 11px; }
 
   .sp-tiers { grid-template-columns: 1fr; padding: 8px; }
   .sp-form-dates { grid-template-columns: 1fr; }

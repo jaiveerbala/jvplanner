@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import {
   format, parseISO, startOfMonth, endOfMonth, startOfWeek, endOfWeek,
-  eachDayOfInterval, addMonths, isSameMonth,
+  eachDayOfInterval, addMonths, isSameMonth, differenceInCalendarDays,
 } from 'date-fns'
 import { supabase } from '../lib/supabase'
 import './summer-programs.css'
@@ -21,7 +21,7 @@ export const STATUSES = [
 
 const EMPTY = {
   name: '', url: '', tier: 'normal', open_date: '', due_date: '',
-  open_is_estimate: false, due_is_estimate: false, notes: '',
+  open_is_estimate: false, due_is_estimate: false, notes: '', is_rolling: false,
 }
 
 const normalizeUrl = (raw) => {
@@ -33,8 +33,14 @@ const normalizeUrl = (raw) => {
 const fmtDate = (d) => format(parseISO(d), 'MMM d, yyyy')
 const todayStr = () => format(new Date(), 'yyyy-MM-dd')
 
-// due_date ascending, nulls last; ties keep the original (seed) order.
+// Rolling programs that aren't submitted yet are pinned to the top of their
+// tier (they fill up, so they're done the day they open). Then due_date
+// ascending, nulls last; ties keep the original (seed) order.
+// Among those, open-now comes first, then opening within 2 weeks, then the rest.
+const ROLLING_RANK = { open: 0, soon: 1, later: 2 }
+const rollingFirst = (p) => ROLLING_RANK[rollingState(p)?.level] ?? 3
 const byDue = (a, b) => {
+  if (rollingFirst(a) !== rollingFirst(b)) return rollingFirst(a) - rollingFirst(b)
   if (a.due_date !== b.due_date) {
     if (!a.due_date) return 1
     if (!b.due_date) return -1
@@ -53,7 +59,21 @@ const toRow = (form) => ({
   open_is_estimate: !!form.open_date && form.open_is_estimate,
   due_is_estimate: !!form.due_date && form.due_is_estimate,
   notes: form.notes.trim() || null,
+  is_rolling: !!form.is_rolling,
 })
+
+// Rolling + not submitted: how urgent is it right now?
+//   'open'    application is open (or open date passed)  → apply now
+//   'soon'    opens within 14 days
+//   'later'   opens later, or open date TBA
+function rollingState(p) {
+  if (!p.is_rolling || p.status === 'submitted') return null
+  if (!p.open_date) return { level: 'later', text: 'ROLLING — apply the day it opens (open date TBA)' }
+  const days = differenceInCalendarDays(parseISO(p.open_date), new Date())
+  if (days <= 0) return { level: 'open', text: 'ROLLING — OPEN NOW · apply ASAP' }
+  const when = days === 1 ? 'tomorrow' : `in ${days} days`
+  return { level: days <= 14 ? 'soon' : 'later', text: `ROLLING — opens ${when} · apply that day` }
+}
 
 // ── data ─────────────────────────────────────────────────────────
 // The ONE source of truth. Tracks.jsx calls this once and hands the same
@@ -169,11 +189,17 @@ export function useSummerPrograms(userId) {
 export function SummerProgramsCell({ sp, editingId, setEditingId }) {
   const { programs, loading, check } = sp
   const submitted = programs.filter(p => p.status === 'submitted').length
+  const rollingOpen = programs.filter(p => rollingState(p)?.level === 'open').length
   return (
     <section className="track-cell sp-cell">
       <header className="track-cell-head sp-head">
         <span className="track-cell-pip" style={{ background: '#f59e0b' }} />
         <span className="track-cell-label">Summer Programs</span>
+        {rollingOpen > 0 && (
+          <span className="sp-rolling-count" title="Rolling programs that are open and not submitted">
+            {rollingOpen} rolling open now
+          </span>
+        )}
         <span className="track-cell-count">{submitted}/{programs.length} submitted</span>
         <button className="btn-ghost sp-check-btn" onClick={sp.runCheck}
           disabled={check.running || programs.length === 0}
@@ -326,8 +352,13 @@ function SiteCheck({ program: p, result, onPatch }) {
 function ProgramRow({ program: p, result, onPatch, onEdit, onDelete }) {
   const [open, setOpen] = useState(false)
   const long = (p.notes || '').length > 90
+  const rolling = rollingState(p)
+  const cls = ['sp-row']
+  if (p.status === 'submitted') cls.push('submitted')
+  if (rolling) cls.push('rolling', `rolling-${rolling.level}`)
   return (
-    <div className={`sp-row${p.status === 'submitted' ? ' submitted' : ''}`} id={`sp-${p.id}`}>
+    <div className={cls.join(' ')} id={`sp-${p.id}`}>
+      {rolling && <div className="sp-rolling-banner"><span className="sp-rolling-dot" />{rolling.text}</div>}
       <div className="sp-row-top">
         {p.url ? (
           <a className="sp-name" href={p.url} target="_blank" rel="noopener noreferrer">{p.name} ↗</a>
@@ -342,6 +373,7 @@ function ProgramRow({ program: p, result, onPatch, onEdit, onDelete }) {
       <div className="sp-dates">
         <DateLine label="OPENS" date={p.open_date} est={p.open_is_estimate} />
         <DateLine label="DUE" date={p.due_date} est={p.due_is_estimate} />
+        {p.is_rolling && p.status === 'submitted' && <span className="sp-rolling-tag">rolling</span>}
         <StatusToggle status={p.status} onChange={(status) => onPatch({ status })} />
       </div>
       {p.notes && (
@@ -363,6 +395,7 @@ function ProgramForm({ id, initial, submitLabel, onSubmit, onCancel }) {
     tier: initial.tier,
     open_date: initial.open_date || '',
     due_date: initial.due_date || '',
+    is_rolling: !!initial.is_rolling,
     open_is_estimate: !!initial.open_is_estimate,
     due_is_estimate: !!initial.due_is_estimate,
     notes: initial.notes || '',
@@ -411,6 +444,15 @@ function ProgramForm({ id, initial, submitLabel, onSubmit, onCancel }) {
           {TIERS.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
         </select>
       </label>
+      <div className="track-field">
+        <span>ADMISSION</span>
+        <div className="sp-rolling-choice" role="group" aria-label="Admission type">
+          <button type="button" className={!form.is_rolling ? 'on' : ''} aria-pressed={!form.is_rolling}
+            onClick={() => set('is_rolling', false)}>Fixed deadline</button>
+          <button type="button" className={form.is_rolling ? 'on rolling' : ''} aria-pressed={form.is_rolling}
+            onClick={() => set('is_rolling', true)}>Rolling</button>
+        </div>
+      </div>
       <div className="sp-form-dates">
         {dateField('APPLICATION OPENS', 'open_date', 'open_is_estimate')}
         {dateField('APPLICATION DUE', 'due_date', 'due_is_estimate')}
@@ -437,7 +479,7 @@ export function SummerCalendar({ programs, onSelect }) {
   const markers = useMemo(() => {
     const out = []
     for (const p of programs) {
-      if (p.open_date) out.push({ key: `${p.id}-open`, id: p.id, kind: 'open', date: p.open_date, est: p.open_is_estimate, label: `Opens: ${p.name}` })
+      if (p.open_date) out.push({ key: `${p.id}-open`, id: p.id, kind: 'open', date: p.open_date, est: p.open_is_estimate, rolling: !!p.is_rolling, label: `${p.is_rolling ? 'ROLLING opens' : 'Opens'}: ${p.name}` })
       if (p.due_date) out.push({ key: `${p.id}-due`, id: p.id, kind: 'due', date: p.due_date, est: p.due_is_estimate, label: `Due: ${p.name}` })
     }
     return out.sort((a, b) => (a.date === b.date ? a.label.localeCompare(b.label) : a.date < b.date ? -1 : 1))
@@ -460,7 +502,7 @@ export function SummerCalendar({ programs, onSelect }) {
 
   const chip = (m, withDate) => (
     <button key={m.key} type="button" title={m.label + (m.est ? ' (estimated)' : '')}
-      className={`sp-cal-chip ${m.kind}${m.est ? ' est' : ''}`}
+      className={`sp-cal-chip ${m.kind}${m.est ? ' est' : ''}${m.rolling ? ' rolling' : ''}`}
       onClick={() => onSelect(m.id)}>
       {withDate && <span className="sp-cal-chip-date">{format(parseISO(m.date), 'MMM d')}</span>}
       <span className="sp-cal-chip-text">{m.label}</span>
