@@ -115,38 +115,70 @@ async function syncCanvas(supabase: any, todayStr: string) {
       const icsText = await res.text()
       const events = parseICS(icsText)
 
-      // Get completed Canvas titles — never touch these
-      const { data: completedEvents } = await supabase
+      // Only write what actually changed. The old version deleted and
+      // re-inserted every Canvas event every hour (one insert per row), which
+      // churned the events table 24x a day and drained the free-tier disk IO.
+      const { data: existing, error: exErr } = await supabase
         .from('events')
-        .select('title')
+        .select('id, title, start_date, start_time, notes, completed')
         .eq('user_id', userId)
         .eq('source', 'canvas')
-        .eq('completed', true)
+      if (exErr) throw exErr
 
-      const completedTitles = new Set((completedEvents || []).map((e: any) => e.title))
+      const plan = planCanvasSync(existing || [], events, todayStr)
 
-      // Delete all incomplete Canvas events for this user
-      await supabase
-        .from('events')
-        .delete()
-        .eq('user_id', userId)
-        .eq('source', 'canvas')
-        .eq('completed', false)
-
-      // Re-import future/today events only
-      let added = 0
-      for (const ev of events) {
-        if (completedTitles.has(ev.title)) continue
-        if (ev.start_date && ev.start_date < todayStr) continue
-        await supabase.from('events').insert({ ...ev, user_id: userId })
-        added++
+      for (let i = 0; i < plan.toDelete.length; i += 200) {
+        const { error } = await supabase.from('events').delete().in('id', plan.toDelete.slice(i, i + 200))
+        if (error) throw error
       }
+      for (let i = 0; i < plan.toInsert.length; i += 200) {
+        const rows = plan.toInsert.slice(i, i + 200).map(ev => ({ ...ev, user_id: userId }))
+        const { error } = await supabase.from('events').insert(rows)
+        if (error) throw error
+      }
+      for (const u of plan.toUpdate) {
+        const { error } = await supabase.from('events').update({ notes: u.notes }).eq('id', u.id)
+        if (error) throw error
+      }
+      const added = plan.toInsert.length
 
-      console.log(`Canvas sync for user ${userId}: ${added} events imported`)
+      console.log(`Canvas sync for user ${userId}: +${added} new, -${plan.toDelete.length} removed, ${plan.toUpdate.length} updated`)
     } catch (e) {
       console.error(`Canvas sync error for user ${setting.user_id}:`, e.message)
     }
   }
+}
+
+// Works out the minimum set of changes between what's in the database and
+// the Canvas feed. Same result as the old "delete all incomplete, re-insert
+// today-and-future" approach, without rewriting unchanged rows.
+function planCanvasSync(existing: any[], feed: any[], todayStr: string) {
+  const hhmm = (t: string | null) => (t ? String(t).slice(0, 5) : '')
+  const key = (e: any) => `${e.title}|${e.start_date}|${hhmm(e.start_time)}`
+
+  // Completed Canvas items are never touched, and never re-added.
+  const completedTitles = new Set(existing.filter(e => e.completed).map(e => e.title))
+
+  const wanted = new Map<string, any>()
+  for (const ev of feed) {
+    if (completedTitles.has(ev.title)) continue
+    if (ev.start_date && ev.start_date < todayStr) continue
+    if (!wanted.has(key(ev))) wanted.set(key(ev), ev)
+  }
+
+  const toDelete: string[] = []
+  const toUpdate: { id: string, notes: string }[] = []
+  const kept = new Set<string>()
+  for (const row of existing) {
+    if (row.completed) continue
+    const k = key(row)
+    const ev = wanted.get(k)
+    if (!ev || kept.has(k)) { toDelete.push(row.id); continue } // gone from feed, past, or a duplicate
+    kept.add(k)
+    if ((row.notes || '') !== (ev.notes || '')) toUpdate.push({ id: row.id, notes: ev.notes || '' })
+  }
+  const toInsert = [...wanted.entries()].filter(([k]) => !kept.has(k)).map(([, ev]) => ev)
+  return { toDelete, toInsert, toUpdate }
 }
 
 function parseICS(icsText: string) {
