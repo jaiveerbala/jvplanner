@@ -5,7 +5,7 @@ import { supabase } from '../lib/supabase'
 import {
   ymd, settingsOf, planWeek, isLearningWeek, sessionFor, isTrainingDay, targetSets, targetLabel,
   estimateMinutes, minutesLabel, lastSetsFor, progressionHint, bedtimeTarget, mealsFor, currentMeal,
-  nudges, weekDays, dayStatus, average,
+  nudges, weekDays, dayStatus, average, checkinSignals, isLowWeek,
 } from '../lib/healthLogic'
 import './health.css'
 
@@ -245,7 +245,8 @@ function TodayView({ ctx, onGo }) {
     : scheduled
   const minutes = estimateMinutes(session, plan, Math.max(week, 1))
   const day = daily[today] || {}
-  const tips = nudges({ now, plan, settings, week: Math.max(week, 1), session, workoutRow: row, daily: day, minutes })
+  const signals = checkinSignals(daily, now, plan.checkins)
+  const tips = nudges({ now, plan, settings, week: Math.max(week, 1), session, workoutRow: row, daily: day, minutes, signals })
 
   const jump = (id) => document.getElementById(`hl-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 
@@ -260,7 +261,7 @@ function TodayView({ ctx, onGo }) {
         <div className="hl-col">
           <FuelCard ctx={ctx} session={session} day={day} />
           <RecoveryCard ctx={ctx} session={session} day={day} week={week} />
-          <CheckinsCard ctx={ctx} week={week} onGo={onGo} />
+          <CheckinsCard ctx={ctx} week={week} onGo={onGo} signals={signals} />
         </div>
       </div>
     </div>
@@ -886,17 +887,49 @@ function SkinToggle({ label, steps = [], on, onToggle }) {
 }
 
 // ── check-ins ─────────────────────────────────────────────────────────────
-function CheckinsCard({ ctx, week, onGo }) {
+const RATINGS = [
+  { key: 'energy', label: 'Energy', low: 'wiped', high: 'great' },
+  { key: 'hunger', label: 'Hunger', low: 'rarely', high: 'constantly' },
+  { key: 'strength', label: 'Strength', low: 'weaker', high: 'stronger' },
+]
+
+function CheckinsCard({ ctx, week, onGo, signals }) {
   const { plan, settings, state, now, daily, saveDaily, saveState } = ctx
   const today = ymd(now)
+  const day = daily[today] || {}
   const ci = plan.checkins || {}
+  const kg = settings.unit === 'kg'
+  const wu = kg ? 'cm' : 'in'
+  const bw = kg ? 'kg' : 'lb'
+  const ago = (d) => { const n = signals.daysSince(d); return n === 0 ? 'today' : n === 1 ? 'yesterday' : `${n} days ago` }
+
+  // Weekly check-in answers live on the day they were given.
+  const thisWeek = signals.weeks.find(w => w.week === ymd(startOfWeek(now, { weekStartsOn: 1 })))
+  const [editing, setEditing] = useState(false)
+  const answers = thisWeek || {}
+  const locked = signals.weeklyDone && !editing
+  // Answers are saved on today's row (carrying over any given earlier this week).
+  const rate = (key, v) => saveDaily(today, {
+    energy: answers.energy ?? null, hunger: answers.hunger ?? null, strength: answers.strength ?? null, [key]: v,
+  })
+
   const waists = Object.values(daily).filter(d => num(d.waist) != null).sort((a, b) => (a.date < b.date ? 1 : -1))
   const lastW = waists[0]
-  const since = lastW ? differenceInCalendarDays(now, parseISO(lastW.date)) : null
-  const [lo, hi] = ci.waist_days || [14, 28]
-  const waistDue = since == null || since >= lo
-  const [waistIn, setWaistIn] = useState('')
-  const wu = settings.unit === 'kg' ? 'cm' : 'in'
+  const waistSince = lastW ? signals.daysSince(lastW.date) : null
+  const [wLo, wHi] = ci.waist_days || [14, 28]
+  const waistDue = waistSince == null || waistSince >= wLo
+
+  const [inputs, setInputs] = useState({ weight: '', waist: '', height: '', pain: '' })
+  const setIn = (k, v) => setInputs(p => ({ ...p, [k]: v }))
+  const logNum = (k) => (e) => { e.preventDefault(); const n = num(inputs[k]); if (n) { saveDaily(today, { [k]: n }); setIn(k, '') } }
+  const logPain = (e) => {
+    e.preventDefault()
+    const t = inputs.pain.trim()
+    if (!t) return
+    saveDaily(today, { pain: day.pain ? `${day.pain}; ${t}` : t })
+    setIn('pain', '')
+  }
+
   const reviewDate = settings.start_date ? addDays(parseISO(settings.start_date), ci.review_days || 28) : null
   const reviewIn = reviewDate ? differenceInCalendarDays(reviewDate, now) : null
   const tasks = state.tasks || {}
@@ -904,25 +937,117 @@ function CheckinsCard({ ctx, week, onGo }) {
   return (
     <section className="hl-card" id="hl-checkins">
       <div className="hl-card-head"><span className="hl-kicker">Check-ins</span></div>
-      <div className={`hl-row${waistDue ? ' due' : ''}`}>
+
+      {signals.eatMore && (
+        <div className="hl-warn">
+          <b>{signals.eatMore}{signals.weightDrop && signals.eatMore.startsWith('Weight') ? ` (${signals.weightDrop.from} → ${signals.weightDrop.to} ${bw})` : ''}.</b>{' '}
+          {signals.eatMore.startsWith('Weight')
+            ? 'The goal is to keep growing, so eat a bit more:'
+            : "Your plan says if you're constantly tired, hungry or getting weaker, eat more:"} add a snack or a bigger portion at each meal.
+        </div>
+      )}
+
+      {/* weekly */}
+      <div className={`hl-block${!signals.weeklyDone ? ' due' : ''}`}>
+        <div className="hl-block-head">
+          <div className="hl-row-title">Weekly check-in</div>
+          {locked
+            ? <button className="hl-link" onClick={() => setEditing(true)}>Change</button>
+            : <span className="hl-fine">{signals.weeklyDone ? 'done this week' : 'how was this week?'}</span>}
+        </div>
+        {RATINGS.map(r => (
+          <div key={r.key} className="hl-rating">
+            <span className="hl-rating-label">{r.label}</span>
+            <div className="hl-rating-btns" role="group" aria-label={`${r.label}, 1 ${r.low} to 5 ${r.high}`}>
+              {[1, 2, 3, 4, 5].map(v => (
+                <button key={v} disabled={locked}
+                  className={`${Number(answers?.[r.key]) === v ? 'on' : ''}${(r.key === 'hunger' ? v >= 4 : v <= 2) ? ' bad' : ''}`}
+                  onClick={() => rate(r.key, v)}>{v}</button>
+              ))}
+            </div>
+            <span className="hl-rating-scale">{r.low} → {r.high}</span>
+          </div>
+        ))}
+        {editing && <button className="btn-ghost hl-small" onClick={() => setEditing(false)}>Done</button>}
+      </div>
+
+      {/* weight */}
+      <div className={`hl-row${signals.weightDue ? ' due' : ''}`}>
         <div>
-          <div className="hl-row-title">Waist</div>
+          <div className="hl-row-title">Weight · weekly</div>
           <div className="hl-fine">
-            {lastW ? `${lastW.waist} ${wu} · ${since === 0 ? 'today' : `${since} days ago`}` : 'Not measured yet'}
-            {waistDue ? (since != null && since >= hi ? ' · overdue' : ' · due') : ` · next in ${lo - since} days`}
+            {signals.lastWeight ? `${signals.lastWeight.weight} ${bw} · ${ago(signals.lastWeight.date)}` : 'Not logged yet'}
+            {' · '}morning, after the bathroom, before eating
           </div>
         </div>
-        <form className="hl-custom" onSubmit={e => { e.preventDefault(); const n = num(waistIn); if (n) { saveDaily(today, { waist: n }); setWaistIn('') } }}>
-          <input className="hl-mini-input" inputMode="decimal" type="number" step="0.1" placeholder={wu} value={waistIn} onChange={e => setWaistIn(e.target.value)} />
+        <form className="hl-custom" onSubmit={logNum('weight')}>
+          <input className="hl-mini-input" inputMode="decimal" type="number" step="0.1" placeholder={bw} value={inputs.weight} onChange={e => setIn('weight', e.target.value)} />
           <button className="btn-ghost hl-small" type="submit">Log</button>
         </form>
       </div>
+
+      {/* waist */}
+      <div className={`hl-row${waistDue ? ' due' : ''}`}>
+        <div>
+          <div className="hl-row-title">Waist · every 2–4 weeks</div>
+          <div className="hl-fine">
+            {lastW ? `${lastW.waist} ${wu} · ${ago(lastW.date)}` : 'Not measured yet'}
+            {waistDue ? (waistSince != null && waistSince >= wHi ? ' · overdue' : ' · due') : ` · next in ${wLo - waistSince} days`}
+          </div>
+        </div>
+        <form className="hl-custom" onSubmit={logNum('waist')}>
+          <input className="hl-mini-input" inputMode="decimal" type="number" step="0.1" placeholder={wu} value={inputs.waist} onChange={e => setIn('waist', e.target.value)} />
+          <button className="btn-ghost hl-small" type="submit">Log</button>
+        </form>
+      </div>
+
+      {/* photos */}
+      <div className={`hl-row${signals.photosDue ? ' due' : ''}`}>
+        <div>
+          <div className="hl-row-title">Progress photos · every 4 weeks</div>
+          <div className="hl-fine">
+            {signals.lastPhotos ? `Last ${ago(signals.lastPhotos.date)}` : 'None yet'} · same spot, light and pose. Photos stay on your phone.
+          </div>
+        </div>
+        <button className={`btn-ghost hl-small${day.photos ? ' hl-on' : ''}`} onClick={() => saveDaily(today, { photos: !day.photos })}>
+          {day.photos ? '✓ Taken' : 'Took them'}
+        </button>
+      </div>
+
+      {/* height */}
+      <div className={`hl-row${signals.heightDue ? ' due' : ''}`}>
+        <div>
+          <div className="hl-row-title">Height · every 2–3 months</div>
+          <div className="hl-fine">
+            {signals.lastHeight ? `${signals.lastHeight.height} ${wu} · ${ago(signals.lastHeight.date)}` : 'Not measured yet'} · against a wall, same time of day
+          </div>
+        </div>
+        <form className="hl-custom" onSubmit={logNum('height')}>
+          <input className="hl-mini-input" inputMode="decimal" type="number" step="0.1" placeholder={wu} value={inputs.height} onChange={e => setIn('height', e.target.value)} />
+          <button className="btn-ghost hl-small" type="submit">Log</button>
+        </form>
+      </div>
+
+      {/* pain */}
+      <div className={`hl-row${signals.painRepeat ? ' due' : ''}`}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div className="hl-row-title">Something hurt?</div>
+          <div className="hl-fine">
+            {day.pain ? `Today: ${day.pain}` : signals.pains.length ? `${signals.pains.length} in the last 2 weeks` : 'Sharp or joint pain means stop and get it checked.'}
+          </div>
+          <form className="hl-custom hl-pain" onSubmit={logPain}>
+            <input placeholder="Where, and during what?" value={inputs.pain} onChange={e => setIn('pain', e.target.value)} />
+            <button className="btn-ghost hl-small" type="submit">Log</button>
+          </form>
+        </div>
+      </div>
+
       {reviewDate && (
         <div className={`hl-row${reviewIn <= 0 ? ' due' : ''}`}>
           <div>
             <div className="hl-row-title">4-week review</div>
             <div className="hl-fine">
-              {reviewIn > 0 ? `${format(reviewDate, 'EEE, MMM d')} · in ${reviewIn} days` : 'Review lifts, sleep and waist, then adjust.'}
+              {reviewIn > 0 ? `${format(reviewDate, 'EEE, MMM d')} · in ${reviewIn} days` : 'Review lifts, sleep, weight and waist, then adjust.'}
             </div>
           </div>
           {reviewIn <= 0 && <button className="btn-ghost hl-small" onClick={() => onGo('progress')}>Open</button>}
@@ -1095,6 +1220,10 @@ function ProgressView({ ctx }) {
   })
 
   const waists = Object.values(daily).filter(d => num(d.waist) != null).sort((a, b) => (a.date < b.date ? -1 : 1))
+  const weights = Object.values(daily).filter(d => num(d.weight) != null).sort((a, b) => (a.date < b.date ? -1 : 1))
+  const bw = unit === 'kg' ? 'kg' : 'lb'
+  const signals = checkinSignals(daily, now, plan.checkins)
+  const pains = Object.values(daily).filter(d => d.pain).sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 8)
   const sleepAvg = average(sleepBars.map(b => b.value))
   const proteinAvg = average(proteinBars.map(b => b.value).filter(v => v))
   const [pLo] = plan.diet?.protein || [90, 110]
@@ -1107,6 +1236,8 @@ function ProgressView({ ctx }) {
         <Stat label="Sessions, last 4 weeks" value={`${weeks.slice(-4).reduce((a, w) => a + w.value, 0)}/${weeks.slice(-4).reduce((a, w) => a + w.max, 0)}`} />
         <Stat label="Avg sleep, 14 nights" value={sleepAvg != null ? `${sleepAvg.toFixed(1)} h` : '–'} warn={sleepAvg != null && sleepAvg < sleepGoal} />
         <Stat label="Avg protein, logged days" value={proteinAvg != null ? `${Math.round(proteinAvg)} g` : '–'} warn={proteinAvg != null && proteinAvg < pLo} />
+        <Stat label="Weight" value={weights.length ? `${weights[weights.length - 1].weight} ${bw}` : '–'} warn={!!signals.weightDrop}
+          sub={weights.length > 1 ? `${(weights[weights.length - 1].weight - weights[0].weight).toFixed(1)} ${bw} since ${format(parseISO(weights[0].date), 'MMM d')}` : null} />
         <Stat label="Waist" value={waists.length ? `${waists[waists.length - 1].waist} ${wu}` : '–'}
           sub={waists.length > 1 ? `${(waists[waists.length - 1].waist - waists[0].waist).toFixed(1)} ${wu} since ${format(parseISO(waists[0].date), 'MMM d')}` : null} />
       </div>
@@ -1132,6 +1263,36 @@ function ProgressView({ ctx }) {
           ))}
         </div>
       </section>
+
+      {weights.length > 1 && (
+        <Bars title={`Weight (${bw})`} data={weights.slice(-12).map(w => ({ label: format(parseISO(w.date), 'MMM d'), value: Number(w.weight) }))}
+          max={Math.max(...weights.map(w => Number(w.weight))) * 1.05} fmt={(v) => `${v} ${bw}`} />
+      )}
+
+      {signals.weeks.length > 0 && (
+        <section className="hl-card">
+          <div className="hl-card-head"><span className="hl-kicker">Weekly check-ins</span><span className="hl-fine">energy · hunger · strength (1–5)</span></div>
+          <div className="hl-lifts">
+            {signals.weeks.slice(0, 8).map(w => (
+              <div key={w.week} className="hl-lift">
+                <span>Week of {format(parseISO(w.week), 'MMM d')}{isLowWeek(w) ? <span className="hl-pill warn">low</span> : null}</span>
+                <span className="hl-mono">{w.energy ?? '–'} · {w.hunger ?? '–'} · {w.strength ?? '–'}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {pains.length > 0 && (
+        <section className="hl-card">
+          <div className="hl-card-head"><span className="hl-kicker">Pain log</span></div>
+          <div className="hl-lifts">
+            {pains.map(p => (
+              <div key={p.date} className="hl-lift"><span>{format(parseISO(p.date), 'EEE, MMM d')}</span><span className="hl-mono">{p.pain}</span></div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {waists.length > 0 && (
         <section className="hl-card">

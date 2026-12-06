@@ -189,9 +189,11 @@ export function currentMeal(meals, now, { finishedAt = null, eaten = {} } = {}) 
 }
 
 // Short, prioritised list of what matters right now.
-export function nudges({ now, plan, settings, week, session, workoutRow, daily, minutes }) {
+export function nudges({ now, plan, settings, week, session, workoutRow, daily, minutes, signals }) {
   const h = now.getHours() + now.getMinutes() / 60
   const out = []
+  if (signals?.eatMore) out.push({ id: 'eatmore', icon: '!', text: `${signals.eatMore}: eat more — add a snack or a bigger portion at each meal.`, action: 'checkins' })
+  if (signals?.painRepeat) out.push({ id: 'pain', icon: '!', text: `Pain logged ${signals.pains.length} times in 2 weeks. Get it checked before training it hard.`, action: 'checkins' })
   const trainingDay = isTrainingDay(session)
   const done = !!workoutRow?.completed
   const protein = daily?.protein_g || 0
@@ -201,6 +203,9 @@ export function nudges({ now, plan, settings, week, session, workoutRow, daily, 
   const meal = currentMeal(meals, now, { finishedAt: workoutRow?.completed ? workoutRow.finished_at : null, eaten })
 
   if (h >= 5 && h < 12 && daily?.sleep_hours == null) out.push({ id: 'sleep', icon: '☾', text: 'Log last night\'s sleep.', action: 'sleep' })
+  if (h >= 5 && h < 11 && signals?.weightDue) out.push({ id: 'weight', icon: '⚖', text: 'Weekly weigh-in: after the bathroom, before eating.', action: 'checkins' })
+  const dow = now.getDay()
+  if (signals && !signals.weeklyDone && (dow === 0 || (dow === 6 && h >= 17))) out.push({ id: 'weekly', icon: '✎', text: 'Weekly check-in: rate energy, hunger and strength.', action: 'checkins' })
   if (meal && !eaten[meal.id]) {
     const nowIn = meal.training_only || h >= meal.window[0]
     out.push({ id: 'meal', icon: '◐', text: `${nowIn ? 'Now' : 'Next'}: ${meal.label.toLowerCase()} — ${meal.short || meal.text}`, action: 'fuel' })
@@ -225,6 +230,66 @@ export function nudges({ now, plan, settings, week, session, workoutRow, daily, 
     out.push({ id: 'skin', icon: '◌', text: 'Morning skin care: cleanser, moisturizer, SPF 30+.', action: 'skin' })
   }
   return out.slice(0, 4)
+}
+
+// ── check-ins ─────────────────────────────────────────────────────────────
+// Defaults, so a plan without these settings still gets them.
+export const CHECKIN_DEFAULTS = { weight_days: 7, photo_days: 28, height_days: 60, pain_window_days: 14 }
+
+// A weekly check-in is "low" if any answer points at under-eating
+// (the plan's rule: constantly tired, hungry or getting weaker → eat more).
+const has = (v) => v != null && v !== ''
+export const isLowWeek = (e) => !!e && ((has(e.energy) && Number(e.energy) <= 2) || (has(e.strength) && Number(e.strength) <= 2) || (has(e.hunger) && Number(e.hunger) >= 4))
+export const weeklyComplete = (e) => !!e && has(e.energy) && has(e.hunger) && has(e.strength)
+
+export function checkinSignals(dailyRows, now, cfg = {}) {
+  const c = { ...CHECKIN_DEFAULTS, ...cfg }
+  const today = ymd(now)
+  const rows = Object.values(dailyRows).sort((a, b) => (a.date < b.date ? -1 : 1))
+  const daysSince = (d) => (d ? differenceInCalendarDays(toDate(now), parseISO(d)) : null)
+  const lastWith = (pred) => [...rows].reverse().find(pred) || null
+
+  // Weekly check-ins: newest per Mon–Sun week.
+  const weekOf = (d) => ymd(startOfWeek(parseISO(d), { weekStartsOn: 1 }))
+  const byWeek = new Map()
+  for (const r of rows) if (has(r.energy) || has(r.hunger) || has(r.strength)) byWeek.set(weekOf(r.date), r)
+  const weeks = [...byWeek.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1)) // newest first
+  const thisWeek = weekOf(today)
+  const weeklyDone = weeklyComplete(byWeek.get(thisWeek))
+  let eatMore = null
+  if (weeks.length >= 2) {
+    const [[w1, e1], [w2, e2]] = weeks
+    const consecutive = differenceInCalendarDays(parseISO(w1), parseISO(w2)) === 7
+    const recent = differenceInCalendarDays(toDate(now), parseISO(w1)) < 14
+    if (consecutive && recent && isLowWeek(e1) && isLowWeek(e2)) eatMore = 'Two low check-in weeks in a row'
+  }
+
+  // Weight: due weekly; flag a slow drop against 2–5 weeks earlier.
+  const weights = rows.filter(r => r.weight != null && r.weight !== '')
+  const lastW = weights[weights.length - 1] || null
+  let weightDrop = null
+  if (lastW) {
+    const ref = weights.filter(r => {
+      const d = differenceInCalendarDays(parseISO(lastW.date), parseISO(r.date))
+      return d >= 14 && d <= 35
+    })
+    const refAvg = average(ref.map(r => r.weight))
+    if (refAvg && Number(lastW.weight) < refAvg * 0.99) weightDrop = { from: Math.round(refAvg * 10) / 10, to: Number(lastW.weight) }
+  }
+  if (!eatMore && weightDrop) eatMore = 'Weight is drifting down'
+
+  const lastPhotos = lastWith(r => r.photos)
+  const lastHeight = lastWith(r => r.height != null && r.height !== '')
+  const pains = rows.filter(r => r.pain && daysSince(r.date) <= c.pain_window_days)
+
+  return {
+    weeklyDone, weeks: weeks.map(([week, e]) => ({ week, ...e })), eatMore, weightDrop,
+    lastWeight: lastW, weightDue: !lastW || daysSince(lastW.date) >= c.weight_days,
+    lastPhotos, photosDue: !lastPhotos || daysSince(lastPhotos.date) >= c.photo_days,
+    lastHeight, heightDue: !lastHeight || daysSince(lastHeight.date) >= c.height_days,
+    pains, painRepeat: pains.length >= 2,
+    cfg: c, daysSince,
+  }
 }
 
 // ── week + progress helpers ───────────────────────────────────────────────
