@@ -10,6 +10,7 @@ import College from './pages/College'
 import Completed from './pages/Completed'
 import Plan from './pages/Plan'
 import Tracks from './pages/Tracks'
+import Health from './pages/Health'
 
 function AppInner() {
   const { user } = useAuth()
@@ -57,6 +58,7 @@ function AppInner() {
     if (tab === 'completed') return <Completed />
     if (tab === 'plan')      return <Plan />
     if (tab === 'tracks')    return <Tracks />
+    if (tab === 'health')    return <Health />
     return <CalendarTab tab={tab} />
   }
 

@@ -8,6 +8,7 @@ const TAB_CONFIG = [
   { id: 'college',    label: 'College',   color: '#f59e0b' },
   { id: 'tracks',     label: 'Tracks',    color: '#fbbf24' },
   { id: 'plan',       label: 'Plan',      color: '#34d399' },
+  { id: 'health',     label: 'Health',    color: '#fb7185' },
   { id: 'completed',  label: 'Completed', color: '#4ade80' },
 ]
 
@@ -24,7 +25,7 @@ export default function Sidebar({ currentTab, onNavigate }) {
       {TAB_CONFIG.map(({ id, label, color }, i) => (
         <div key={id}>
           {i === 1 && <div className="nav-divider" />}
-          {i === 7 && <div className="nav-divider" />}
+          {id === 'completed' && <div className="nav-divider" />}
           <button
             className={`nav-item${currentTab === id ? ' active' : ''}`}
             onClick={() => onNavigate(id)}

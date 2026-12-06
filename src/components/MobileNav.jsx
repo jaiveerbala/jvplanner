@@ -6,6 +6,7 @@ const TAB_CONFIG = [
   { id: 'college',   label: 'College',color: '#f59e0b' },
   { id: 'tracks',    label: 'Tracks', color: '#fbbf24' },
   { id: 'plan',      label: 'Plan',   color: '#34d399' },
+  { id: 'health',    label: 'Health', color: '#fb7185' },
   { id: 'completed', label: 'Done',   color: '#4ade80' },
 ]
 
