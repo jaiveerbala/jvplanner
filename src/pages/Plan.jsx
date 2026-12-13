@@ -4,7 +4,8 @@ import { supabase } from '../lib/supabase'
 
 const SECTIONS = [
   { id: 'summer', label: 'Summer', icon: '☀️' },
-  { id: 'fall', label: 'Fall', icon: '🍂' }
+  { id: 'fall', label: 'Fall', icon: '🍂' },
+  { id: 'winter', label: 'Winter', icon: '❄️' }
 ]
 
 export default function Plan() {
